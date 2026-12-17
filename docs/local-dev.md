@@ -1,32 +1,31 @@
 # Local development
 
-Bring up the storage backends + run the Rust pipeline against them. No
-cloud accounts, no API keys.
+Run VolX on your machine. No cloud accounts, no API keys.
 
 ## Prerequisites
 
 - **Docker** with `docker compose` v2 (Desktop on macOS / Windows; the
   `docker.io` distro on Linux).
-- **Rust 1.85+** (`rustup default stable`).
+- **Rust 1.89+** (`rustup default stable`), only for running services on the host.
 - ~2 GB free RAM and **several GB** disk for the ClickHouse data
   volume (grows with ingested tick history; budget more if running
   the pipeline overnight).
 
-## 1. Start the backends
+## 1. Start the stack
 
 ```bash
 cp .env.example .env             # one-time
-docker compose -f docker/docker-compose.yml up -d
+docker compose -f docker/docker-compose.yml up -d --build
 ```
 
-Watch the services become healthy:
+This starts ClickHouse, Redis, ingestion, the engine and the API. Check them:
 
 ```bash
 docker compose -f docker/docker-compose.yml ps
-# both rows should show `(healthy)` within ~15 s
+# clickhouse and redis should show `(healthy)` within ~15 s
 ```
 
-## 2. Smoke-test the backends
+## 2. Smoke-test
 
 ```bash
 # ClickHouse: HTTP probe
@@ -39,19 +38,22 @@ docker exec -i volx-clickhouse clickhouse-client --query "SELECT version()"
 # Redis
 docker exec -i volx-redis redis-cli ping
 # -> PONG
+
+# API: first index value appears after 1-2 minutes
+curl -s http://127.0.0.1:8090/v1/index/bvol/latest
 ```
 
 If either fails, check `docker compose logs -f` for the offending service.
 
-## 3. Run the ingestion binary
+## 3. Run ingestion on the host (optional)
 
 ```bash
+docker compose -f docker/docker-compose.yml stop ingestion
 cargo run --release -p volx-ingestion
 ```
 
-This **does not yet write to ClickHouse or Redis** — that wiring lands
-in issue #16. For now the binary streams Deribit ticks to a flume
-channel and logs throughput every 5 s.
+It streams Deribit, OKX and Bybit ticks, writes them to ClickHouse and Redis,
+and logs throughput every 5 s.
 
 ## 4. Wipe state
 
@@ -63,11 +65,9 @@ docker compose -f docker/docker-compose.yml down -v         # nuke volumes
 ## Notes on the compose file
 
 - **Ports bound to `127.0.0.1` only.** A misconfigured macOS firewall
-  cannot accidentally expose ClickHouse + Redis to the LAN. Production
-  (M3) uses a separate compose with Caddy + Cloudflare in front.
+  cannot accidentally expose ClickHouse + Redis to the LAN.
 - **No passwords in local dev.** ClickHouse runs as `default` with no
-  password; Redis has no AUTH. Production reads credentials from the
-  macOS Keychain at deploy time.
+  password; Redis has no AUTH.
 - **Named volumes** so a `docker compose down` (without `-v`) preserves
   data across restarts. Use `-v` to wipe.
 - **Redis is capped at 256 MB** with `allkeys-lru` eviction; the

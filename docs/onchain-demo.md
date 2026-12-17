@@ -81,7 +81,7 @@ forge script script/Deploy.s.sol --rpc-url "$SEPOLIA_RPC_URL" \
 ```
 
 Writes `deployments/sepolia.json`. `SEED_USDC` (whole tokens, default 200,000) overrides
-the LP seed. See [issue/PR history] for the original deploy run (~0.0087 ETH).
+the LP seed. The original deploy cost ~0.0087 ETH.
 
 ## End-to-end run (executed live on Sepolia, 2026-05-30)
 
@@ -117,6 +117,6 @@ grew while acting as counterparty. Reserved notional returned to 0 after both po
 
 ## Disclaimers
 
-Testnet only, **not audited**, no funding rate, demo liquidity. MockUSDC is freely mintable
+Testnet only, **not audited**, demo liquidity. MockUSDC is freely mintable
 test money with no value. The oracle value is authoritative from the off-chain VolX engine —
 there is no on-chain VIX math. Do not deploy this to mainnet or treat it as production-grade.

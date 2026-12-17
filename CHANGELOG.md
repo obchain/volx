@@ -14,7 +14,7 @@ First public release: a working, exchange-neutral crypto volatility index
 
 - **VIX-style variance replication** for BTC and ETH from live options order
   books, producing the **BVOL** and **EVOL** 30-day implied-volatility indices.
-- **Reference implementation** validated against the CBOE VIX spec on historical
+- **Reference implementation** validated against the CBOE VIX spec on synthetic
   SPX data; deterministic, reproducible math (see [METHODOLOGY](METHODOLOGY.md)).
 - **Live pipeline** — Rust ingestion → Rust engine → Go API → ClickHouse + Redis,
   streaming indices over REST + WebSocket.
