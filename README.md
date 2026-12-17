@@ -108,11 +108,10 @@ repo.
 
 ## Indices published
 
-| Symbol | Underlying | Source venue (v1) | Status |
+| Symbol | Underlying | Venues collected | Status |
 | --- | --- | --- | --- |
-| **`BVOL`** | Bitcoin (BTC) | Deribit | Live in M1 |
-| **`EVOL`** | Ethereum (ETH) | Deribit | Live in M1 |
-| `SVOL` | Solana (SOL) | TBD | Stretch — depends on venue listing depth |
+| **`BVOL`** | Bitcoin (BTC) | Deribit, OKX, Bybit | Live |
+| **`EVOL`** | Ethereum (ETH) | Deribit, OKX, Bybit | Live |
 
 Each index is published as `100 · √σ²_30d` — annualised expected volatility
 in percentage points (e.g. `BVOL = 65.42` means 65.42 % annualised expected
@@ -164,8 +163,8 @@ would add operational surface without measurable accuracy gain).
 | Index value | `BVOL = 100 · √σ²_30d` |
 
 **Filters (engine-layer, per snapshot):**
-- Drop strike if `mark_iv ≤ 0.001` or non-finite.
-- Drop strike if either call or put leg is missing for that `(strike, expiry)`.
+- Use the call leg's IV, falling back to the put leg; drop the strike if neither is finite.
+- Use only strikes with both a call and a put price when solving for the forward.
 - Reject the expiry if fewer than 5 strikes survive.
 
 **Filters (normalizer-layer, per tick — live mode only):**
@@ -180,6 +179,11 @@ would add operational surface without measurable accuracy gain).
 
 VolX ingests options data from **three venues** — Deribit, OKX, and Bybit
 — and blends them into a single published number per asset.
+
+> **OKX status.** The OKX channel VolX subscribes to carries implied vol but no
+> bid/ask, which the forward solve needs. On `main`, OKX ticks are collected
+> and stored but do not enter the blend yet, so this code computes the index
+> from Deribit and Bybit. The fix is in progress.
 
 ### Per-venue strip + median blend
 
@@ -197,7 +201,7 @@ index value can be reproduced bit-for-bit from the raw tick archive.
 
 ### Outlier drop policy
 
-If a venue's σ²₃₀d deviates from the cross-venue median by more than
+If a venue's index value deviates from the cross-venue median by more than
 **5 %** for **5 consecutive 60-second ticks** (5 minutes), the engine
 **drops that venue** and recomputes on the remaining two until the venue's
 quotes return to consensus. Constants live in `crates/engine/src/outlier.rs`:
@@ -293,7 +297,7 @@ lives in `crates/engine/src/confidence.rs`.
                 │                   Go API (Fiber)                     │
                 │   • REST: /v1/{latest,history,options/strip}         │
                 │   • WS:   /v1/stream                                 │
-                │   • Prometheus exposition + auth-keyed rate limit    │
+                │   • Per-IP WebSocket connection limit                │
                 └──────────────────────┬───────────────────────────────┘
                                        ▼
                          ┌─────────────────────────┐
@@ -313,7 +317,7 @@ publish — well under the 60 s cadence, even at M2 multi-venue load.
 | Layer | Tech | Why |
 | --- | --- | --- |
 | Ingestion + engine + normalizer | **Rust 1.89** (edition 2024, resolver 3) | `f64` determinism, zero-allocation tick paths, no GC pauses inside the 60 s loop |
-| Async runtime | `tokio` + `tokio-tungstenite` (rustls) | mature WS stack; rustls avoids OpenSSL on Oracle Cloud |
+| Async runtime | `tokio` + `tokio-tungstenite` (rustls) | mature WS stack; rustls avoids an OpenSSL dependency |
 | In-process channel | `flume` | bounded MPSC, no `std::sync::mpsc` allocation overhead |
 | Storage (ticks + index) | **ClickHouse 24.x** | 15-20× compression on option ticks; sub-second range scans |
 | Cache + pubsub | **Redis 7** | hot latest-value reads + WS fanout |
@@ -321,7 +325,7 @@ publish — well under the 60 s cadence, even at M2 multi-venue load.
 | Frontend | **Next.js 15** (app router) + React 19 + Tailwind 4 + `lightweight-charts` | static-friendly, deterministic chart rendering |
 | Research | Python 3.14 + numpy + pandas + scipy + matplotlib + jupyter | the methodology was validated here before any Rust was written |
 | Lint policy | `unsafe_code = forbid`, clippy pedantic, `cargo fmt --check` | financial code; zero tolerance for memory bugs |
-| Deploy | Self-hosted always-on server (Docker Compose) + Cloudflare Tunnel + Netlify + Docker Hub | always-on backend behind Cloudflare; static frontend on Netlify; images on Docker Hub, CI pull-deploys |
+| Hosting | Docker containers (backend) + Netlify (frontend) | one Compose file runs the whole backend |
 
 Determinism, free-tier compatibility, and operational simplicity are the
 three non-negotiables.
@@ -453,8 +457,8 @@ volx/
 │   ├── package.json
 │   ├── app/page.tsx                 # landing
 │   ├── app/chart/[index]/page.tsx
-│   ├── app/methodology/page.tsx
-│   └── app/api/page.tsx
+│   ├── app/{trade,pool,dashboard}/page.tsx
+│   └── app/{methodology,docs}/page.tsx
 │
 ├── research/                        # Python notebooks — M0 (validated math)
 │   ├── vix-spx-replication.ipynb
@@ -462,17 +466,17 @@ volx/
 │   └── bvol-dvol-gap-diagnostics.ipynb
 │
 ├── docker/
-│   ├── docker-compose.yml           # local dev: ClickHouse + Redis
-│   └── docker-compose.prod.yml      # full prod stack (self-hosted server)
+│   ├── docker-compose.yml           # local dev: storage + ingestion, engine, API
+│   └── docker-compose.prod.yml      # full backend stack, including the keeper
 │
-├── deploy/                          # deploy assets
-│   ├── oracle-cloud-init.sh         # legacy cloud-init (unused; current deploy is server + Cloudflare)
-│   └── grafana-dashboards/
+├── contracts/                       # Solidity (Foundry) — MockUSDC, VolXOracle, VolXPerpV2
+├── keeper/                          # TypeScript + viem — oracle pusher + order executor
+├── scripts/                         # demo + end-to-end smoke scripts
 │
 └── docs/
     ├── vix-notes.md                 # CBOE white paper notes (math reference)
-    ├── runbook.md
-    └── incident-response.md
+    ├── local-dev.md                 # running the stack locally
+    └── onchain-demo.md              # contract addresses + live Sepolia run
 ```
 
 ---
@@ -480,16 +484,15 @@ volx/
 ## API
 
 The Go API is **live**. Public base URL:
-[`https://volx-api.ancilar.com`](https://volx-api.ancilar.com/v1/index/bvol/latest)
-(served from the always-on server, exposed via a Cloudflare Tunnel).
+[`https://volx-api.ancilar.com`](https://volx-api.ancilar.com/v1/index/bvol/latest).
 
 ### REST
 
 ```
 GET  /v1/health                       liveness probe
 GET  /v1/index/{symbol}/latest        current value + confidence + ts
-GET  /v1/index/{symbol}/history       ?from=ISO&to=ISO&interval=1m
-GET  /v1/options/strip                ?venue=deribit&asset=BTC&expiry=2026-06-30
+GET  /v1/index/{symbol}/history       ?interval=1m|5m|1h|1d&limit=1..10000
+GET  /v1/options/strip                ?index=bvol
 ```
 
 Example:
@@ -525,8 +528,8 @@ milliseconds.
 < {"type":"tick","channel":"evol","value":58.57,"ts":1718634459188,"confidence":0.19}
 ```
 
-Rate limit: 60 req/min REST, 1 concurrent WS. Auth-keyed higher-tier
-limits are future work (not yet scoped).
+WebSocket connections are limited to 5 per IP by default
+(`WS_MAX_CONNS_PER_IP`). REST has no rate limit yet.
 
 ---
 
@@ -535,14 +538,14 @@ limits are future work (not yet scoped).
 | Need | Source | Cost | Frequency |
 | --- | --- | --- | --- |
 | BTC + ETH options (live) | Deribit WS `ticker.{instrument}.100ms` | $0 | sub-second |
-| BTC + ETH options (live, future) | OKX + Bybit WS | $0 | sub-second |
-| Underlying spot / index | Deribit `deribit_price_index.{btc,eth}_usd` | $0 | tick |
+| BTC + ETH options (live) | Bybit WS `tickers` | $0 | sub-second |
+| BTC + ETH options (live, IV only) | OKX WS `opt-summary` | $0 | ~1 s |
 | BTC + ETH options (historical, M0 backtest) | Tardis.dev first-of-month CSV (free tier) | $0 | day snapshots |
 | Deribit DVOL benchmark | Deribit `/public/get_volatility_index_data` | $0 | hourly |
 | Published VIX (CBOE benchmark) | CBOE daily close CSV | $0 | daily |
 | Risk-free rate `r` | constant 0 (matches DVOL; see METHODOLOGY §4.4) | n/a | n/a |
 
-No paid feeds in v1. Multi-venue (Deribit + OKX + Bybit) is live.
+No paid feeds.
 
 ---
 
@@ -570,8 +573,7 @@ VolX is live on testnet.
 | **M1** Local pipeline | Done | Rust ingest + engine → Go API → Next.js | **Complete** — full pipeline shipped, e2e smoke green |
 | **M2** Multi-venue & index quality | Done | OKX + Bybit connectors, per-venue strip + median blend, outlier drop, confidence score, per-service Docker | **Complete** — all 6 issues closed |
 | **On-chain perp** (testnet) | Done | VolXOracle + VolXPerpV2 + keeper + `/trade` `/pool` `/dashboard` wallet app on Sepolia | **Complete** — all 11 issues closed; live demo |
-| **Deploy & CI/CD** | Done | Always-on server (Docker Compose), Cloudflare Tunnel, Netlify, Docker Hub, GitHub Actions pull-deploy | **Complete** — live |
-| **M3** Public launch | Done | Methodology page, public dashboard, live public deploy | **Complete** — methodology + dashboard live; backend + frontend deployed |
+| **M3** Public launch | Done | Methodology page, public dashboard, public demo | **Complete** — methodology + dashboard live |
 
 ### What works today
 
@@ -584,16 +586,16 @@ VolX is live on testnet.
   + WS `/v1/stream`) → Next.js dashboard.
 - **Live public API + frontend** — backend at
   [`volx-api.ancilar.com`](https://volx-api.ancilar.com/v1/index/bvol/latest)
-  (always-on server behind a Cloudflare Tunnel), frontend at
+  and frontend at
   [`volx-frontend-29824.netlify.app`](https://volx-frontend-29824.netlify.app).
 - **On-chain perp on Sepolia** — VolXOracle + VolXPerpV2 + keeper +
   `/trade` `/pool` `/dashboard` wallet app. See the on-chain section above.
-- **CI/CD** — GitHub Actions builds + pushes images to Docker Hub, then
-  pull-deploys to the server over a Cloudflare-Access SSH tunnel.
+- **CI** — GitHub Actions runs lint and tests for the Rust, Go, keeper,
+  and contract code, plus an end-to-end smoke test.
 - **Python reference impl** — fitted-IV variant adopted as canonical;
   matches DVOL within 5.83 % median absolute relative error (the +5.77 %
   bias is a structural inverse-contract artefact, not a math error — see
-  METHODOLOGY §6 and issue #39).
+  METHODOLOGY §6).
 
 ### What's next
 
@@ -672,8 +674,7 @@ M1 ✓  Local live pipeline
        └── Next.js dashboard (#25-27)                ✓
 M2 ✓  Multi-venue & index quality (OKX + Bybit, median blend, outlier drop, confidence)
 On-chain perp ✓  VolXOracle + VolXPerpV2 + keeper + wallet app (Sepolia)
-Deploy + CI/CD ✓  always-on server, Cloudflare Tunnel, Netlify, Docker Hub
-M3 ✓  Methodology page · public dashboard · live public deploy
+M3 ✓  Methodology page · public dashboard · public demo
 Future  API keys · status page · backups · SLO monitoring (unscoped)
 ```
 
@@ -685,7 +686,7 @@ Future  API keys · status page · backups · SLO monitoring (unscoped)
 | --- | --- | --- | --- |
 | Operator | Open-source / self-hosted | Deribit (exchange) | Volmex Finance |
 | Live since | 2026 (in validation) | 2021 | 2022 |
-| Assets | BTC + ETH | BTC | BTC, ETH, multi-asset (MVIV) |
+| Assets | BTC + ETH | BTC, ETH | BTC, ETH, multi-asset (MVIV) |
 | Tenor | 30-day | 30-day | Full term structure (1D / 7D / 14D / 30D / 60D / 90D / 180D) |
 | Number of venues | **3** | 1 | 2 |
 | Venues used | Deribit, OKX, Bybit | Deribit | Deribit, OKX |
@@ -699,7 +700,7 @@ Future  API keys · status page · backups · SLO monitoring (unscoped)
 | Self-hostable | **Yes — `docker compose up`** | No | No |
 | Data feed cost | **$0 (public exchange WS)** | $0 (Deribit public REST/WS) | Free public tier · paid institutional feed |
 | Determinism guarantee | **Bit-for-bit (`|Δσ²_30d| < 1e-6`)** | Implicit | Unknown |
-| Trading product (perp futures) | n/a (research / reference) | Trades on Deribit itself | BVIV / EVIV perps on Bitfinex, gTrade, Polymarket |
+| Trading product (perp futures) | Testnet demo perp (Sepolia) | Trades on Deribit itself | BVIV / EVIV perps on Bitfinex, gTrade, Polymarket |
 | Best-known strength | **Robustness · transparency · self-hostability** | Liquidity-weighted single-venue truth · simplest methodology | Multi-tenor term structure · tradable perpetuals |
 | Best-known weakness | Newer · not battle-tested · 30-day validation still pending | Single point of failure (only Deribit data) | Cannot outlier-drop with only 2 venues · methodology not fully public |
 
@@ -735,16 +736,13 @@ no real funds.** The threat surface is:
   contracts are `VolXOracle` + `VolXPerpV2` + `MockUSDC` on Sepolia.
   **Not audited — do not deploy to mainnet or fund with real assets.**
   See [`docs/onchain-demo.md`](./docs/onchain-demo.md) for addresses.
-- **Keeper key** — the oracle/order signer is a testnet key, held in
-  GitHub Actions secrets / the server `.env` (mode 0600), never in the
-  repo. Compromise affects testnet funds only.
+- **Keeper key** — the oracle/order signer is a testnet key, never stored in
+  the repo. Compromise affects testnet funds only.
 - **Ingestion auth keys** (future, for `.raw` channels). Stored in
   Keychain / Vault / k8s secrets, never in env files or repo.
 - **API key issuance** (future). Hashed at rest; rate-limited and per-key
   audit logged.
-- **Public dashboard** — backend behind a Cloudflare Tunnel (TLS,
-  no inbound ports open on the server); frontend static on Netlify; no
-  PII collected.
+- **Public dashboard** — served over HTTPS; no PII collected.
 
 To report a vulnerability privately: open a security advisory on GitHub
 (`obchain/volx` → Security → Report a vulnerability) rather than a public

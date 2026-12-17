@@ -1,8 +1,7 @@
 # VolX BVOL — Methodology
 
-**Version:** 0.1.0 (M0 draft)
-**Status:** Reference specification for the M1 Rust engine. Public-facing
-documentation will derive from this file.
+**Version:** 0.1.0
+**Status:** Reference specification for the Rust engine.
 
 This document specifies how the **BVOL** index is computed from option chain
 data. It is the canonical contract between the production Rust engine
@@ -32,7 +31,7 @@ the crypto analogue of the CBOE VIX:
 - Annualized, expressed in volatility points (e.g. `BVOL = 65.4` means 65.4%
   expected annualized vol of the underlying over the next 30 days).
 - Methodology: **CBOE-style variance-swap replication** (Carr-Madan) over a
-  smooth implied-volatility surface fitted to listed Deribit options.
+  smooth implied-volatility surface fitted to listed options, per venue.
 
 BVOL is **not** a clone of Deribit's DVOL. See §6 for the relationship.
 
@@ -42,8 +41,7 @@ BVOL is **not** a clone of Deribit's DVOL. See §6 for the relationship.
 
 | Field                  | Source                                  | Frequency       |
 | ---                    | ---                                     | ---             |
-| Option chain (live)    | Deribit WebSocket `book.{instrument}`   | tick (sub-second) |
-| Underlying spot / index | Deribit `deribit_price_index.{btc,eth}_usd` | tick           |
+| Option chain (live)    | Deribit `ticker`, Bybit `tickers`, OKX `opt-summary` (WebSocket) | tick |
 | Risk-free rate `r`     | constant 0 (see §4.4)                   | -               |
 
 The historical reference uses Tardis options-chain parquets for the same
@@ -403,9 +401,8 @@ strikes, with occasional deep-OTM outliers above 1.15 driven by Deribit's
 sub-0.001 BTC tick-size granularity) that gets amplified through the
 integral.
 
-Future work (issue #39) will derive a DVOL-aligned variant by re-deriving
-Carr-Madan replication for inverse contracts. That work is **not** required
-to ship BVOL.
+A DVOL-aligned variant would need Carr-Madan replication re-derived for
+inverse contracts. It is out of scope for BVOL.
 
 ---
 
@@ -416,7 +413,7 @@ to ship BVOL.
 | `research/vix-spx-replication.ipynb`             | CBOE math validated on synthetic SPX (issue #3, PR #30 merged) |
 | `research/bvol-backtest.ipynb`                   | End-to-end run on real Deribit chains (issue #5, PR #36 merged) |
 | `research/bvol-dvol-gap-diagnostics.ipynb`       | DVOL-gap diagnosis + fitted-IV adoption (issue #37, PR #38 merged) |
-| `crates/engine`                                  | M1 Rust port (issues #17–#20, in progress)        |
+| `crates/engine`                                  | Production Rust port, running live                |
 
 The Rust engine **must** numerically match the fitted-IV variant of
 `research/bvol-dvol-gap-diagnostics.ipynb` on the same input dataset to
@@ -427,16 +424,15 @@ acceptance criterion for engine correctness (#21).
 
 ## 8. Known limitations
 
-1. **Single venue.** BVOL is currently sourced from Deribit alone. Multi-venue
-   blending (PRD §10) is deferred to a post-launch milestone — Deribit is
-   the dominant BTC + ETH options venue and a single-venue index is
-   defensible at launch.
+1. **OKX is not in the blend yet.** The index is the median across venues, but
+   OKX's `opt-summary` feed has IV and no bid/ask, so the §4.2 forward solve
+   rejects it. The code on `main` computes the index from Deribit and Bybit.
 2. **No deep-wing extrapolation.** The dense grid spans only `[K_min, K_max]`
    of the listed strikes. Empirically, extending past listed wings (whether
    via flat IV or any other extrapolation we tried) made the DVOL gap worse,
    so the simpler interior-only integral is canonical.
 3. **Inverse-contract artefact.** The +5–6 % offset to DVOL is structural,
-   not a bug — see §6 and issue #39.
+   not a bug — see §6.
 4. **Settlement-time mark conventions.** Deribit publishes DVOL hourly OHLC
    candles timestamped at the candle open. When backtesting BVOL vs DVOL,
    note that `dvol.close[t]` is the end-of-hour value for the candle opening
